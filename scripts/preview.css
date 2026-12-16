@@ -29,7 +29,7 @@ main:first-child { grid-column: 1/-1; max-width: 900px; width: 100%; margin: aut
 a { color: #145caa; text-underline-offset: 3px }
 :focus-visible { outline: 3px solid #168274; outline-offset: 3px }
 [id] { scroll-margin-top: 36px }
-:target { outline: 2px solid #168274; outline-offset: 4px; border-radius: 4px }
+.badge:target { outline: 2px solid #168274; outline-offset: 4px; border-radius: 4px }
 nav { position: sticky; top: 36px; font-size: .91rem; line-height: 1.4 }
 summary { cursor: pointer; color: var(--muted); font-weight: 650; padding: 12px 8px; list-style: none }
 summary::-webkit-details-marker { display: none }
