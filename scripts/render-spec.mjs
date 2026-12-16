@@ -1,8 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readFile, writeFile } from 'node:fs/promises';
-import { createRequire } from 'node:module';
+import { loadSpec, indexSpec, plain } from './spec.mjs';
 import { dirname, extname, resolve } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const [inputArgument, outputArgument, markedEntry] = process.argv.slice(2);
 if (!inputArgument || !outputArgument || extname(inputArgument) !== '.md' || extname(outputArgument) !== '.html') {
@@ -17,46 +16,14 @@ if (dirname(inputPath) !== dirname(outputPath)) {
   process.exit(2);
 }
 
-const requireFromSkill = createRequire(import.meta.url);
-let parserPath;
-try {
-  parserPath = markedEntry ? resolve(markedEntry) : requireFromSkill.resolve('marked', { paths: [dirname(fileURLToPath(import.meta.url)), dirname(inputPath)] });
-} catch {
-  console.error('Install marked in the skill or project, pass its entry path, or use the project Markdown renderer.');
-  process.exit(1);
-}
-
 function escapeHtml(value) {
   return value.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&#39;');
 }
 
-const library = await import(pathToFileURL(parserPath).href);
-const { Marked, Renderer } = library.Marked ? library : library.default;
-const source = (await readFile(inputPath, 'utf8')).replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
-const { meta, markdown } = readPassport(source);
+const { Marked, Renderer, meta, markdown } = await loadSpec(inputPath, markedEntry);
 const ru = /[А-Яа-яЁё]/u.test(markdown);
 const label = (r, e) => ru ? r : e;
-
-// Only consume the skill's flat scalar format. Keep unfamiliar front matter visible.
-function readPassport(source) {
-  const block = source.match(/^---\n([\s\S]*?)\n---(?:\n|$)/);
-  const meta = new Map();
-  if (block) {
-    for (const line of block[1].split('\n')) {
-      if (!line.trim()) continue;
-      const field = /^(created|updated|version|status|task|task_url):[ \t]+(.+)$/.exec(line);
-      if (!field || meta.has(field[1])) return { markdown: source, meta: new Map() };
-      const value = field[2].trim();
-      let scalar = value;
-      if (value.startsWith('"')) {
-        try { scalar = JSON.parse(value); } catch { return { markdown: source, meta: new Map() }; }
-      } else if (/^'.*'$/.test(value)) scalar = value.slice(1, -1).replaceAll("''", "'");
-      meta.set(field[1], scalar);
-    }
-  }
-  return { meta, markdown: source.slice(block?.[0].length ?? 0) };
-}
 
 function passport() {
   const fields = [];
@@ -81,47 +48,6 @@ function passport() {
   return fields.length ? `<div class="meta">${fields.map(f => `<span>${f}</span>`).join('')}</div>` : '';
 }
 
-const sections = [];
-const slugs = new Set();
-const definitions = new Map();
-const checks = new Map();
-const plain = tokens => tokens.map(t => t.tokens ? plain(t.tokens) : t.text ?? '').join('');
-
-function indexEntry(tokens) {
-  const text = plain(tokens);
-  const id = /^(?:N?FR|BR|AC)-\d+\b/.exec(text)?.[0];
-  let first = tokens[0];
-  while (first?.tokens && first.type !== 'link') first = first.tokens[0];
-  if (!id || definitions.has(id) || !['text', 'codespan'].includes(first?.type)) return;
-  definitions.set(id, tokens);
-  const refs = /^AC-\d+\s*(?:→|->)\s*((?:N?FR|BR)-\d+(?:\s*,\s*(?:N?FR|BR)-\d+)*)/.exec(text);
-  for (const ref of refs?.[1].split(/\s*,\s*/) ?? []) {
-    if (!checks.has(ref)) checks.set(ref, new Set());
-    checks.get(ref).add(id);
-  }
-}
-
-function indexBlocks(blocks) {
-  for (const token of blocks) {
-    if (token.type === 'heading') {
-      const text = plain(token.tokens);
-      const base = text.toLowerCase().trim().replace(/[^\p{L}\p{N}_\s-]/gu, '').replace(/\s+/g, '-') || 'section';
-      let slug = base;
-      for (let i = 1; slugs.has(slug); i++) slug = base + '-' + i;
-      slugs.add(slug);
-      token.slug = slug;
-      if ([2, 3].includes(token.depth)) sections.push({ slug, text, depth: token.depth });
-      indexEntry(token.tokens);
-    } else if (token.type === 'paragraph' || (token.type === 'text' && token.tokens)) {
-      indexEntry(token.tokens);
-    } else if (token.type === 'list') {
-      for (const item of token.items) indexBlocks(item.tokens);
-    } else if (token.type === 'table') {
-      for (const row of token.rows) indexEntry(row[0].tokens);
-    }
-  }
-}
-
 function copyButton(id) {
   const title = label('Копировать ссылку', 'Copy link');
   return `<button type="button" data-copy="${id}" aria-label="${title} · ${id}" title="${title}">
@@ -140,7 +66,8 @@ function linkIds(tokens, entry) {
   return tokens.flatMap(t => {
     if (['code', 'link', 'image', 'html'].includes(t.type)) return t;
     if (t.tokens) return { ...t, tokens: linkIds(t.tokens, entry) };
-    const codeId = t.type === 'codespan' && /^(?:AC|N?FR|BR)-\d+$/.test(t.text);
+    const codeId = t.type === 'codespan' && (/^(?:AC|N?FR|BR)-\d+$/.test(t.text) ||
+      (entry.tokens[0] === t && /^AC-\d+\s*(?:→|->)/.test(t.text)));
     if (!codeId && (t.type !== 'text' || t.tokens)) return t;
     const parts = t.text.split(/(\b(?:N?FR|BR|AC)-\d+\b)/g);
     return parts.flatMap((part, i) => {
@@ -165,7 +92,18 @@ const parser = new Marked({
       return `<h${depth} id="${slug}"${summary ? ' class="summary"' : ''}>${this.parser.parseInline(tokens)}${copyButton(slug)}</h${depth}>\n`;
     },
     table(token) {
-      return `<div class="table-wrap" tabindex="0">${Renderer.prototype.table.call(this, token)}</div>`;
+      const cards = token.rows.length > 0 && token.rows.every(row => definitionCells.has(row[0].tokens))
+        && token.header.every(cell => plain(cell.tokens).trim());
+      if (cards) {
+        for (const row of token.rows) {
+          row.forEach((cell, index) => { cell.label = plain(token.header[index].tokens); });
+        }
+      }
+      return `<div class="table-wrap${cards ? ' records' : ''}" tabindex="0">${Renderer.prototype.table.call(this, token)}</div>`;
+    },
+    tablecell(cell) {
+      const html = Renderer.prototype.tablecell.call(this, cell);
+      return cell.label ? html.replace(/^<td/, () => `<td data-label="${escapeHtml(cell.label)}"`) : html;
     },
     blockquote(token) {
       const warning = /^(важно|внимание|блокер|warning|important)[.:!\s]/i.test(plain(token.tokens));
@@ -177,7 +115,8 @@ const parser = new Marked({
 const tokens = parser.lexer(markdown);
 const heading = tokens.find(t => t.type === 'heading' && t.depth === 1);
 const title = escapeHtml(heading ? plain(heading.tokens) : label('Спецификация', 'Specification'));
-indexBlocks(tokens);
+const { sections, definitions, checks } = indexSpec(tokens);
+const definitionCells = new Set(definitions.values());
 for (const [id, inline] of definitions) {
   const rendered = linkIds(inline, { tokens: inline });
   if (checks.has(id)) {
@@ -187,7 +126,7 @@ for (const [id, inline] of definitions) {
 }
 const body = parser.parser(tokens);
 const contents = label('Содержание', 'Contents');
-const nav = sections.length ? `<nav aria-label="${contents}"><details open>
+const nav = sections.length > 1 ? `<nav aria-label="${contents}"><details open>
   <summary>${contents}</summary><div class="links">${sections.map(s =>
     `<a class="level-${s.depth}" href="#${s.slug}">${escapeHtml(s.text)}</a>`
   ).join('')}</div></details></nav>` : '';

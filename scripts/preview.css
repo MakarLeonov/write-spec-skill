@@ -117,6 +117,24 @@ img { max-width: 100%; height: auto }
   .meta { gap: 6px 10px }
   th,td { padding: .6em }
 }
+.records td:first-child { min-width: 10rem }
+@media screen and (max-width: 600px) {
+  .records { border: none; border-radius: 0 }
+  .records :is(table, tbody, tr, td) { display: block }
+  .records thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
+  .records tr { border: 1px solid var(--rule); border-radius: 9px; overflow: hidden }
+  .records tr + tr { margin-top: 12px }
+  .records td { border: none; padding: 6px 12px }
+  .records td:first-child { background: #f3f7fc; padding-block: 10px }
+  .records td:last-child { padding-bottom: 12px }
+  .records td + td::before {
+    content: attr(data-label);
+    display: block;
+    color: var(--muted);
+    font-size: .8rem;
+    font-weight: 600;
+  }
+}
 @media print {
   :root { background: white }
   body,main { display: block; padding: 0; box-shadow: none; border: none }
@@ -124,6 +142,6 @@ img { max-width: 100%; height: auto }
   h2,h3 { break-after: avoid }
   tr,li { break-inside: avoid }
   .table-wrap { overflow: visible }
-  th,td { min-width: 0 }
+  th,td,.records td:first-child { min-width: 0 }
   :target { outline: none }
 }
